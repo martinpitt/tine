@@ -2944,6 +2944,13 @@ class TestGitExcludes(RepositoryTestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             tine.update_git_excludes(scratch(self), tine.GITIGNORE)
 
+    def test_a_project_in_a_subdirectory_is_where_they_are_anchored(self) -> None:
+        self.checkout = self.repo / "proj"
+        self.checkout.mkdir()
+        self.assertEqual(
+            self.exclude("/buck-out\n**/buck-out\n").splitlines()[-2:], ["/proj/buck-out", "**/buck-out"]
+        )
+
 
 class TestProjectRoot(unittest.TestCase):
     def test_the_furthest_ancestor_wins(self) -> None:
@@ -3696,6 +3703,34 @@ class TestProjectIgnores(unittest.TestCase):
                 (checkout / "output").mkdir()
 
                 self.assertEqual(tine.git_ignored_paths(checkout), ["output"])
+
+    def test_a_project_in_a_subdirectory_gets_its_own_ignores(self) -> None:
+        # Git anchors the patterns that keep the configuration visible at the top of the checkout, and a
+        # name of glob characters must not match other directories.
+        for name in ("proj", "proj[1]"):
+            with self.subTest(name=name):
+                self.root = project = self.checkout() / name
+                (project.parent / ".gitignore").write_text("*.tmp\n")
+                (project.parent / "outside.tmp").touch()
+                (project / ".buckconfig.d").mkdir(parents=True)
+                (project / ".gitignore").write_text(
+                    "/.buckconfig\n/.buckconfig.local\n/.buckconfig.d/\n/output\n"
+                )
+                for path in (".buckconfig", ".buckconfig.local", ".buckconfig.d/tine-box", "ignored.tmp"):
+                    (project / path).touch()
+                (project / "output").mkdir()
+                (project / "output" / "log").touch()
+
+                self.assertEqual(self.ignores({}, []), [*tine.VCS_IGNORES, "ignored.tmp", "output"])
+
+    def test_a_project_its_checkout_ignores_has_no_gitignored_paths(self) -> None:
+        # Git reports the project itself, which as an ignore would hide all of it from Buck.
+        self.root = project = self.checkout() / "proj"
+        (project.parent / ".gitignore").write_text("/proj/\n")
+        (project / "output").mkdir(parents=True)
+        (project / "output" / "log").touch()
+
+        self.assertEqual(self.ignores({}, []), list(tine.VCS_IGNORES))
 
     def test_an_ignored_root_suppresses_its_reported_descendants(self) -> None:
         checkout = self.checkout()
