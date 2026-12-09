@@ -277,6 +277,84 @@ class TestVersionComponents(RepositoryTestCase):
             )
 
 
+class TestSubdirectoryVersionComponents(RepositoryTestCase):
+    """A project below the top of its checkout takes its version from the commits that change it."""
+
+    @override
+    def setUp(self) -> None:
+        super().setUp()
+        self.project = self.repo / "proj"
+
+    def change(self, path: str, message: str = "change") -> str:
+        """Commit a change to `path`, relative to the top of the checkout."""
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a") as stream:
+            stream.write(f"{message}\n")
+        git("add", path, cwd=self.repo)
+        return self.commit(message)
+
+    def test_only_changes_to_the_project_count(self) -> None:
+        first = self.change("proj/file")
+        self.change("README")
+        self.commit("empty")
+        self.assertEqual(
+            tine.version_components(self.project),
+            {"base": "0.0.0", "count": 1, "height": 1, "commit": first},
+        )
+        second = self.change("proj/file", "second")
+        self.assertEqual(
+            tine.version_components(self.project),
+            {"base": "0.0.0", "count": 2, "height": 2, "commit": second},
+        )
+
+    def test_a_merge_never_lowers_the_count(self) -> None:
+        # The merge leaves proj/ as the side has it, so a pathspec alone would follow only the side and
+        # drop the change and its revert on main: 3 before the merge, 2 after it.
+        self.change("proj/file")
+        git("switch", "--quiet", "--create", "side", cwd=self.repo)
+        self.change("proj/side")
+        git("switch", "--quiet", "main", cwd=self.repo)
+        self.change("proj/file", "touch")
+        git("revert", "--quiet", "--no-edit", "HEAD", cwd=self.repo)
+        before = tine.version_components(self.project)
+        assert isinstance(before, dict), before
+        self.assertEqual(before["height"], 3)
+        git("merge", "--quiet", "--no-ff", "--no-edit", "side", cwd=self.repo)
+        self.assertEqual(
+            tine.version_components(self.project),
+            {"base": "0.0.0", "count": 4, "height": 4, "commit": git("rev-parse", "HEAD", cwd=self.repo)},
+        )
+
+    def test_only_uncommitted_work_in_the_project_is_dirty(self) -> None:
+        commit = self.change("proj/file")
+        (self.repo / "uncommitted").write_text("wip")
+        self.assertEqual(
+            tine.version_components(self.project),
+            {"base": "0.0.0", "count": 1, "height": 1, "commit": commit},
+        )
+        (self.project / "uncommitted").write_text("wip")
+        self.assertEqual(
+            tine.version_components(self.project),
+            {"base": "0.0.0", "count": 1, "height": 1, "commit": commit, "dirty": 1},
+        )
+
+    def test_tags_count_from_the_project_changes_after_them(self) -> None:
+        commit = self.change("proj/file")
+        git("tag", "v1.0", cwd=self.repo)
+        git("tag", "k8s-v1.36.0", cwd=self.repo)
+        self.change("README")
+        self.assertEqual(
+            tine.version_components(self.project, ["k8s"]),
+            {"base": "1.0", "count": 0, "height": 1, "commit": commit, "tag-k8s": "1.36.0", "count-k8s": 0},
+        )
+
+    def test_a_project_no_commit_changes(self) -> None:
+        self.change("README")
+        self.project.mkdir()
+        self.assertEqual(tine.version_components(self.project), "no commit changes proj/")
+
+
 class TestNoVersionComponents(RepositoryTestCase):
     """A checkout that cannot answer says why, rather than taking the command down with it."""
 
@@ -284,7 +362,7 @@ class TestNoVersionComponents(RepositoryTestCase):
         self.assertEqual(tine.version_components(scratch(self)), "not a git checkout")
 
     def test_repository_without_commits(self) -> None:
-        self.assertIn("git rev-parse HEAD", str(tine.version_components(self.repo)))
+        self.assertIn("git rev-list -1 HEAD", str(tine.version_components(self.repo)))
 
     def test_shallow_checkout(self) -> None:
         self.commit()

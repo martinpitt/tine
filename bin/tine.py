@@ -605,15 +605,26 @@ def version_components(root: Path, prefixes: list[str] | None = None) -> dict[st
 
     Each of `prefixes` adds `tag-<prefix>` and `count-<prefix>` from the latest `<prefix>-v*` tag,
     and nothing if there is no such tag. The renderer checks whether its version applies.
+
+    A project below the top of its checkout takes only the commits that change it, so that commits
+    elsewhere in the repository leave its version alone, and only its own uncommitted work is dirty.
     """
-    if not (root / ".git").exists():
-        return "not a git checkout"
     try:
+        if (subdirectory := git_prefix(root)) is None:
+            return "not a git checkout"
         # Truncated history answers `describe` and `rev-list --count` confidently and wrongly.
         if _git("rev-parse", "--is-shallow-repository", directory=root) == "true":
             return "shallow git checkout"
-        head = _git("rev-parse", "HEAD", directory=root)
-        height = int(_git("rev-list", "--count", "HEAD", directory=root))
+        # With a pathspec alone, git follows only the parent of a merge that the merge leaves the project
+        # as it was in, so which commits count would depend on HEAD, and a count could drop. The
+        # first-parent line only ever grows, and its newest commit that changes the project holds it as
+        # built. A project at the top of its checkout keeps counting every commit, empty ones too.
+        paths = ["--", "."] if subdirectory else []
+        history = ["--first-parent"] if subdirectory else []
+        head = _git("rev-list", "-1", *history, "HEAD", *paths, directory=root)
+        if not head:
+            return f"no commit changes {subdirectory}"
+        height = int(_git("rev-list", "--count", *history, "HEAD", *paths, directory=root))
         # `v[0-9]*` rather than `v*`, which matches `vendor-2024` and reads it as `endor-2024`.
         # `--always` falls back to the bare commit hash, which the 0.0.0 base below stands in for.
         # The nearest tag, not the highest, so a merge of a lower-tagged branch moves the base back.
@@ -623,7 +634,9 @@ def version_components(root: Path, prefixes: list[str] | None = None) -> dict[st
         if described.startswith("v"):
             base = described.removeprefix("v")
             # Qualified, or a branch sharing the tag's name makes the revision ambiguous.
-            count = int(_git("rev-list", "--count", f"refs/tags/{described}..HEAD", directory=root))
+            count = int(
+                _git("rev-list", "--count", *history, f"refs/tags/{described}..HEAD", *paths, directory=root)
+            )
         else:
             base = "0.0.0"
             count = height
@@ -641,12 +654,12 @@ def version_components(root: Path, prefixes: list[str] | None = None) -> dict[st
                 return f"tag {tag!r} is not a valid version"
             prefixed[f"tag-{prefix}"] = tagged
             prefixed[f"count-{prefix}"] = int(
-                _git("rev-list", "--count", f"refs/tags/{tag}..HEAD", directory=root)
+                _git("rev-list", "--count", *history, f"refs/tags/{tag}..HEAD", *paths, directory=root)
             )
 
         # -unormal, or `status.showUntrackedFiles=no` in the caller's configuration would present a
         # tree carrying uncommitted work as a clean checkout.
-        dirty = bool(_git("status", "--porcelain", "-unormal", directory=root))
+        dirty = bool(_git("status", "--porcelain", "-unormal", *paths, directory=root))
     except SystemExit as error:
         return str(error).removeprefix("tine: ")
     derived: dict[str, object] = {"base": base, "count": count, "height": height, "commit": head} | prefixed

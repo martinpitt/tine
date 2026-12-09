@@ -1266,6 +1266,22 @@ K8S_VERSION = image.resolve_version("Kubernetes images", "auto:1.36.0", tag_pref
 The last form lets a build pipeline tag nightlies by date while their version still shows the base.
 Such versions sort above all others, so they belong into an update repository of their own.
 
+A project need not sit at the top of its git repository, and several can share one. Its version then comes
+only from the commits that change its directory: commits elsewhere leave it alone, `version-commit` is the
+newest commit that changes the project, and only uncommitted work inside it sets the dirty marker. The
+counts follow the first-parent line, so a merge counts once however many commits it brings, where a project
+at the top of its repository counts every commit behind HEAD. Counting the merged side too would let a
+count drop: along a path, git follows only the side of a merge whose content the merge kept. Consequences:
+
+- The `v*` tags are the repository's, so a tag versions every project in it.
+- git does not follow a directory across a rename, so moving a project starts its counts over. Cut a tag
+  above its last version, or raise its declared base, along with the move.
+- Pushing a branch that has the main branch merged into it as the new main branch switches the
+  first-parent line, and can lower the counts. Merging the branch into the main branch never does.
+- Counting along a path compares trees commit by commit, and `bin/tine` counts on every command: about
+  0.4 seconds per count in a history of 95,000 commits. `git commit-graph write --reachable
+  --changed-paths` speeds that up.
+
 Every image macro resolves it as it declares the target, so the components are read where the image is
 declared and only the packages that declare one re-read them when the version moves. `image.disk`
 renders the hash against its own longest label and hands the result to the initrd it declares, so a disk
@@ -1297,10 +1313,10 @@ otherwise, since a version derived from a checkout that cannot say is worse than
 
 A shallow checkout is the one worth knowing about, because CI makes them by default: `git describe` and
 `git rev-list --count` answer from truncated history as confidently as from whole history, and every
-answer is wrong. The others are a checkout that is not a repository, one without commits, a tag that is
-not a version, and a host with no `git` to ask. One caveat has no diagnostic: the base comes from the
-*nearest* reachable `v[0-9]*` tag, so merging a branch tagged below the current release moves the base
-back with it.
+answer is wrong. The others are a checkout that is not a repository, one without commits, a project that
+no commit changes, a tag that is not a version, and a host with no `git` to ask. One caveat has no
+diagnostic: the base comes from the *nearest* reachable `v[0-9]*` tag, so merging a branch tagged below the
+current release moves the base back with it.
 
 `image.DEFAULT_ROOT_PARTITIONS` is one of the layouts whose labels carry no version: they only serve
 sysupdate's A/B slot matching, and a single writable root has no slots and mutates in place, so its
