@@ -239,6 +239,9 @@ group image-tests       -- whole_cell test --include image "${vm_filter[@]}"
 group secureboot-pkcs11 -- secureboot_pkcs11
 # Expensive and distro independent.
 if [ -z "${TINE_TEST_DISTRO:-}" ]; then
+    # A fresh project in a subdirectory of its git repository; seconds, but nested `tine buck` in a project of
+    # its own.
+    group subdirectory-project -- "${buck[@]}" run tine//tests:subdirectory-project
     # A change to the box must not change the Secure Boot example. The test builds in its own isolation dir.
     # Builds Fedora regardless of $TINE_TEST_DISTRO.
     group rebuild-reproducibility -- "${buck[@]}" run tine//tests:rebuild-reproducibility
